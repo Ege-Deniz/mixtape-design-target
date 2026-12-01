@@ -1,67 +1,40 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#12002e">
-<meta name="description" content="mixtape° — a listening diary that reads temperature. Records leave heat.">
-<title>mixtape° — records leave heat</title>
+<meta name="theme-color" content="#F6F5F1">
+<meta name="description" content="Mixtape. A personal album diary.">
+<title>Mixtape</title>
 <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT,WONK@0,9..144,100..900,0..100,0..1;1,9..144,100..900,0..100,0..1&family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;1,6..72,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="src/styles.css">
 </head>
 <body>
-<canvas id="field" aria-hidden="true"></canvas>
-<div id="grain" aria-hidden="true"></div>
-<svg class="svg-defs" aria-hidden="true">
-  <filter id="thermal-map" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
-    <feColorMatrix type="matrix" result="gray" values="
-      0.2126 0.7152 0.0722 0 0
-      0.2126 0.7152 0.0722 0 0
-      0.2126 0.7152 0.0722 0 0
-      0 0 0 1 0"/>
-    <feComponentTransfer in="gray" result="lift">
-      <feFuncR type="gamma" amplitude="1" exponent="0.78"/>
-      <feFuncG type="gamma" amplitude="1" exponent="0.78"/>
-      <feFuncB type="gamma" amplitude="1" exponent="0.78"/>
-    </feComponentTransfer>
-    <feComponentTransfer in="lift">
-      <feFuncR type="table" tableValues="0.071 0.231 0.557 1.000 1.000 1.000"/>
-      <feFuncG type="table" tableValues="0.000 0.071 0.651 0.176 0.604 0.957"/>
-      <feFuncB type="table" tableValues="0.180 1.000 1.000 0.435 0.420 0.722"/>
-    </feComponentTransfer>
-  </filter>
-</svg>
-<header class="topbar">
+<div id="app"></div>
+<header class="dock">
   <a class="brand" href="#/shelf">
-    <img src="assets/mark.svg" alt="" width="32" height="32">
-    <span class="brand-name">mixtape<span class="deg">°</span></span>
+    <img src="assets/mark.svg" alt="" width="18" height="18">
+    <span>Mixtape</span>
   </a>
-  <nav class="nav-links" aria-label="Primary">
+  <form class="search" id="search-form" role="search">
+    <label class="sr" for="q">Search</label>
+    <input id="q" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+    <kbd>⌘K</kbd>
+    <div class="search-panel" id="search-panel" hidden></div>
+  </form>
+  <nav class="views" aria-label="Views">
     <a href="#/shelf" data-nav="shelf">Shelf</a>
-    <a href="#/clock" data-nav="clock">Clock</a>
-    <a href="#/year" data-nav="year">Year</a>
-    <a href="#/report" data-nav="report">Report</a>
+    <a href="#/showcase" data-nav="showcase">Showcase</a>
+    <a href="#/diary" data-nav="diary">Diary</a>
   </nav>
-  <div class="readout">
-    <span class="readout-k">Room</span>
-    <span id="room-temp">—</span>
-    <button type="button" id="trail-btn" aria-pressed="true">Trail on</button>
-  </div>
-  <a class="log-btn" href="#/log">+ Log</a>
+  <button type="button" id="theme-btn" aria-label="Dark">Dark</button>
+  <button type="button" class="log-btn" id="log-btn">Log listen</button>
 </header>
-<main id="app"></main>
-<nav class="tabbar" aria-label="Primary">
-  <a href="#/shelf" data-nav="shelf">Shelf</a>
-  <a href="#/clock" data-nav="clock">Clock</a>
-  <a href="#/year" data-nav="year">Year</a>
-  <a href="#/report" data-nav="report">Report</a>
-  <a href="#/log" data-nav="log">Log</a>
-</nav>
+<div id="sheet-root"></div>
 <div id="live" class="sr" aria-live="polite"></div>
-<noscript><p class="noscript">mixtape° needs JavaScript to keep the room warm.</p></noscript>
 <script type="module" src="src/app.js"></script>
 </body>
 </html>

@@ -1,977 +1,670 @@
-import { tempHex } from "./palette.js";
+import { dateInputValue, esc, fmtClock, fmtDate, fmtDur, ratingLabel, totalSeconds } from "./format.js";
 import {
-  band,
-  bandLabel,
-  densestWindow,
-  esc,
-  fmtDur,
-  fmtTemp,
-  hashSeed,
-  hottestMonth,
-  hourBuckets,
-  isoWeek,
-  listensSince,
-  MONTHS,
-  monthBuckets,
-  pad,
-  peakStamp,
-  positionOfFavorite,
-  ranked,
-  temperature,
-  trackAt,
-  weekLabel,
-} from "./heat.js";
-import {
-  addAlbum,
   albumById,
+  byArtist,
+  diaryEntries,
+  filterAlbums,
+  lastListen,
   loadState,
   logPlay,
   removeAlbum,
-  resetState,
-  saveState,
+  saveListen,
   setFavorite,
-  setFeeling,
   setNote,
+  setRating,
 } from "./store.js";
-import { createField } from "./field.js";
-import { downloadReceipt, paintReceipt } from "./receipt.js";
 
 const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 /** @type {ReturnType<typeof loadState>} */
 let state = loadState();
 
 const ui = {
-  hoverId: /** @type {string | null} */ (null),
-  hour: /** @type {number | null} */ (null),
-  month: /** @type {number | null} */ (null),
   query: "",
-  band: "all",
-  /** @type {Record<string, number>} */
-  scrub: {},
-  draft: {
-    title: "",
-    artist: "",
-    year: "2026",
-    cover: "",
-    note: "",
-    favorite: "",
-    hour: String(new Date().getHours()),
-    feeling: "4",
-  },
+  panel: false,
+  sheet: false,
+  /** @type {string | null} */
+  sheetAlbum: null,
+  showcase: 0,
+  /** @type {Record<string, boolean>} */
+  spin: {},
+  armed: "",
   error: "",
   finding: false,
-  armed: "",
 };
 
-const fieldCanvas = document.getElementById("field");
-const field = fieldCanvas instanceof HTMLCanvasElement ? createField(fieldCanvas) : null;
-const trail = document.createElement("canvas");
-trail.width = 320;
-trail.height = 200;
-const trailCtx = trail.getContext("2d");
-const pointer = {
-  x: window.innerWidth * 0.62,
-  y: window.innerHeight * 0.42,
-  px: window.innerWidth * 0.62,
-  py: window.innerHeight * 0.42,
-};
-let warm = 0;
-let seed = 4;
-let lastFrame = performance.now();
-const frameStart = lastFrame;
-
-if (reduce) document.body.classList.add("reduced");
-document.body.dataset.art = state.art;
+const themeKey = "mixtape-theme";
+const storedTheme = (() => {
+  try { return localStorage.getItem(themeKey); } catch { return null; }
+})();
+document.documentElement.dataset.theme = storedTheme === "dark" ? "dark" : "light";
 
 function announce(message) {
   const live = document.getElementById("live");
   if (live) live.textContent = message;
 }
 
-function syncTrailButton() {
-  const btn = document.getElementById("trail-btn");
-  if (!(btn instanceof HTMLButtonElement)) return;
-  const on = state.trail && !reduce;
-  btn.setAttribute("aria-pressed", on ? "true" : "false");
-  btn.textContent = on ? "Trail on" : "Trail off";
-  btn.disabled = reduce;
-}
-
-function syncNav(name) {
-  const current = name === "album" ? "shelf" : name;
+function syncChrome(name) {
   document.querySelectorAll("[data-nav]").forEach((node) => {
     if (!(node instanceof HTMLElement)) return;
-    const on = node.dataset.nav === current;
+    const on = node.dataset.nav === name;
     node.classList.toggle("on", on);
     if (on) node.setAttribute("aria-current", "page");
     else node.removeAttribute("aria-current");
   });
+  const themeBtn = document.getElementById("theme-btn");
+  const dark = document.documentElement.dataset.theme === "dark";
+  if (themeBtn) {
+    themeBtn.textContent = dark ? "Light" : "Dark";
+    themeBtn.setAttribute("aria-label", dark ? "Light" : "Dark");
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", dark ? "#0A0A0B" : "#F6F5F1");
+  const input = document.getElementById("q");
+  if (input instanceof HTMLInputElement && input.value !== ui.query) input.value = ui.query;
 }
 
 function parseHash() {
   const parts = (location.hash || "#/shelf").replace(/^#/, "").split("/").filter(Boolean);
   const name = parts[0] || "shelf";
-  const known = ["shelf", "album", "clock", "year", "report", "log"];
-  if (!known.includes(name)) return { name: "shelf", id: null };
+  if (!["shelf", "showcase", "diary", "album"].includes(name)) return { name: "shelf", id: null };
   return { name, id: parts[1] ? decodeURIComponent(parts[1]) : null };
 }
 
-function warmest() {
-  return ranked(state.albums)[0]?.album || null;
-}
-
-function roomAlbum() {
-  if (ui.hoverId) {
-    const hovered = albumById(state, ui.hoverId);
-    if (hovered) return hovered;
-  }
-  const route = parseHash();
-  if (route.name === "album" && route.id) return albumById(state, route.id) || warmest();
-  if (route.name === "clock" && ui.hour != null) {
-    const ids = new Set(hourBuckets(state.albums)[ui.hour].map((item) => item.album.id));
-    const row = ranked(state.albums).find(({ album }) => ids.has(album.id));
-    if (row) return row.album;
-  }
-  if (route.name === "year" && ui.month != null) {
-    const ids = new Set((monthBuckets(state.albums, 2026)[ui.month] || []).map((item) => item.album.id));
-    const row = ranked(state.albums).find(({ album }) => ids.has(album.id));
-    if (row) return row.album;
-  }
-  return warmest();
-}
-
-function portraitText() {
-  if (!state.albums.length) return "Nothing on the shelf yet. The field is waiting for a record.";
-  const rows = ranked(state.albums);
-  const hot = rows[0];
-  const cold = rows[rows.length - 1];
-  const month = hottestMonth(monthBuckets(state.albums, 2026));
-  const peak = peakStamp(hourBuckets(state.albums));
-  const monthLine = month.count
-    ? `${month.name} still hasn't cooled`
-    : "the year is still quiet";
-  return `${hot.album.title} is the warmest thing in the room, at ${fmtTemp(hot.temp)}. ${cold.album.title} has drifted toward ultraviolet. ${monthLine} — the night clock peaks at ${peak.label}.`;
-}
-
-function scaleMarkup() {
-  const names = ["Night", "Ultraviolet", "Ice", "Heat", "Flare", "White-hot"];
-  const cells = [0, 12, 24, 36, 48, 60].map((temp, i) => (
-    `<div style="background:${tempHex(temp)}"><span>${temp}°</span><small>${names[i]}</small></div>`
-  )).join("");
-  return `<div class="scale-bar" role="img" aria-label="Thermal scale, 0 degrees night through 60 degrees white-hot">${cells}</div>
-    <p class="scale-note">Colour is a temperature. Cyan and acid are only ever labels.</p>`;
+function visibleAlbums() {
+  return byArtist(filterAlbums(state.albums, ui.query));
 }
 
 /** @param {string} title */
 function plate(title) {
   const safe = String(title).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
-    <defs><linearGradient id="g" x1="0" y1="1" x2="1" y2="0">
-      <stop offset="0" stop-color="#12002e"/><stop offset=".45" stop-color="#3b12ff"/>
-      <stop offset=".72" stop-color="#ff2d6f"/><stop offset="1" stop-color="#fff4b8"/>
-    </linearGradient></defs>
-    <rect width="600" height="600" fill="url(#g)"/>
-    <circle cx="430" cy="150" r="78" fill="none" stroke="#35e3ff" stroke-width="10"/>
-    <circle cx="530" cy="64" r="28" fill="#e9ff3b"/>
-    <text x="40" y="520" fill="#12002e" font-family="Georgia, serif" font-size="52" font-style="italic">${safe}</text>
-  </svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600"><rect width="600" height="600" fill="#e6e1d8"/><text x="36" y="520" fill="#111" font-family="Inter, sans-serif" font-size="42">${safe}</text></svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-/** @param {{ title: string, artist: string, cover: string }} album */
-function artSrc(album) {
+/** @param {{ title: string, cover: string }} album */
+function art(album) {
   return album.cover || plate(album.title);
 }
 
-function shelfEntries() {
-  let list = ranked(state.albums);
-  const q = ui.query.trim().toLowerCase();
-  if (q) {
-    list = list.filter(({ album }) => `${album.title} ${album.artist} ${album.note}`.toLowerCase().includes(q));
-  }
-  if (ui.band !== "all") list = list.filter(({ temp }) => band(temp) === ui.band);
-  return list;
-}
-
-function shelfRows() {
-  const list = shelfEntries();
-  if (!list.length) {
-    const empty = state.albums.length
-      ? "Nothing in this band. The heat is elsewhere in the room."
-      : "The room is cold.";
-    return `<div class="empty paper"><p>${empty}</p><a class="acid-btn" href="#/log">Log a record</a></div>`;
-  }
-  return list.map(({ album, temp }, index) => {
-    const name = band(temp);
-    return `<a class="row is-${name}" href="#/album/${encodeURIComponent(album.id)}" data-id="${esc(album.id)}">
-      <span class="rank">${pad(index + 1)}</span>
-      <span class="thumb"><img crossorigin="anonymous" src="${esc(artSrc(album))}" alt="" data-title="${esc(album.title)}" width="72" height="72"></span>
-      <span class="meta"><span class="title">${esc(album.title)}</span><span class="artist">${esc(album.artist)}</span></span>
-      <span class="meter" style="--p:${Math.max(0.04, temp / 60).toFixed(3)}" aria-hidden="true"><span></span></span>
-      <span class="temp">${fmtTemp(temp)}</span>
-      <span class="band-name">${bandLabel(temp)}</span>
-    </a>`;
-  }).join("");
+/**
+ * @param {import("./store.js").Album} album
+ * @param {{ open?: boolean, spin?: boolean, caption?: boolean }} [opts]
+ */
+function vinyl(album, opts = {}) {
+  const open = opts.open ? " is-open" : "";
+  const spin = opts.spin ? " is-spinning" : "";
+  const src = esc(art(album));
+  const caption = opts.caption === false ? "" : `<div class="caption"><p>${esc(album.artist)}</p><h3>${esc(album.title)}</h3><p class="mono">${album.year}</p></div>`;
+  return `<article class="vinyl-piece${open}${spin}" style="--glow:${esc(album.glow)}" data-id="${esc(album.id)}">
+    <div class="sleeve-stage">
+      <div class="disc-wrap" aria-hidden="true">
+        <div class="disc">
+          <div class="disc-sheen"></div>
+          <div class="disc-label" style="background-image:url('${src}')"></div>
+          <div class="disc-hole"></div>
+        </div>
+      </div>
+      <div class="jacket">
+        <img crossorigin="anonymous" src="${src}" alt="" data-title="${esc(album.title)}" data-glow="1" width="640" height="640">
+        <span class="jacket-sheen"></span>
+        <span class="jacket-edge"></span>
+        <span class="spine"></span>
+      </div>
+    </div>
+    ${caption}
+  </article>`;
 }
 
 function viewShelf() {
-  const bands = [
-    ["all", "All"],
-    ["white-hot", "White-hot"],
-    ["warm", "Still warm"],
-    ["cooling", "Cooling"],
-    ["night", "Ultraviolet"],
-  ];
-  const chips = bands.map(([id, label]) => (
-    `<button type="button" data-act="band" data-band="${id}" class="${ui.band === id ? "on" : ""}" aria-pressed="${ui.band === id}">${label}</button>`
-  )).join("");
-  return `<section class="hero">
-      <div class="kicker"><span>mixtape° / fig. 01 — the shelf</span><span>a heat map for the records you can't stop playing</span></div>
-      <h1 class="wm" aria-label="mixtape">
-        <span class="wm-echo wm-a" aria-hidden="true">mixtape</span>
-        <span class="wm-echo wm-b" aria-hidden="true">mixtape</span>
-        <span class="wm-fill">mixtape</span>
-      </h1>
-      <p class="tagline">Records leave heat.</p>
-      <p class="portrait">${esc(portraitText())}</p>
-      ${scaleMarkup()}
-    </section>
-    <section class="shelf-wrap">
-      <div class="tools">
-        <label class="search"><span>Search the room</span>
-          <input id="q" type="search" autocomplete="off" value="${esc(ui.query)}" placeholder="Title, artist, a line from a note">
-        </label>
-        <div class="bands" role="group" aria-label="Temperature band">${chips}</div>
-        <div class="art-toggle" role="group" aria-label="Artwork">
-          <button type="button" data-act="art" data-art="thermal" class="${state.art === "thermal" ? "on" : ""}" aria-pressed="${state.art === "thermal"}">Thermal</button>
-          <button type="button" data-act="art" data-art="original" class="${state.art === "original" ? "on" : ""}" aria-pressed="${state.art === "original"}">Original</button>
-        </div>
-      </div>
-      <div class="shelf-head">
-        <h2>What's still warm?</h2>
-        <p class="shelf-count">${shelfEntries().length} on the shelf · cold records drift ultraviolet</p>
-      </div>
-      <div class="shelf">${shelfRows()}</div>
-    </section>`;
+  const albums = visibleAlbums();
+  const cards = albums.length
+    ? albums.map((album) => `<a class="shelf-card" href="#/album/${encodeURIComponent(album.id)}" aria-label="${esc(album.title)}, ${esc(album.artist)}, ${album.year}">${vinyl(album)}</a>`).join("")
+    : `<p class="empty">No albums</p>`;
+  return `<section class="page shelf-page">
+    <header class="page-head"><h1>Collection</h1><p class="count">${albums.length} albums</p></header>
+    <div class="shelf-grid">${cards}</div>
+  </section>`;
+}
+
+function viewShowcase() {
+  const albums = visibleAlbums();
+  if (!albums.length) {
+    return `<section class="page"><header class="page-head"><h1>Showcase</h1></header><p class="empty">No albums</p></section>`;
+  }
+  ui.showcase = ((ui.showcase % albums.length) + albums.length) % albums.length;
+  const slides = albums.map((album, index) => {
+    let offset = index - ui.showcase;
+    if (offset > albums.length / 2) offset -= albums.length;
+    if (offset < -albums.length / 2) offset += albums.length;
+    if (Math.abs(offset) > 2) return "";
+    const center = offset === 0;
+    return `<button type="button" class="slide" data-act="focus" data-index="${index}" data-offset="${offset}" aria-label="${esc(album.title)}">${vinyl(album, { open: center, spin: center && ui.spin[album.id], caption: false })}</button>`;
+  }).join("");
+  const current = albums[ui.showcase];
+  return `<section class="showcase">
+    <div class="carousel" id="carousel">${slides}</div>
+    <div class="showcase-caption">
+      <p>${esc(current.artist)}</p>
+      <h1>${esc(current.title)}</h1>
+      <p class="mono">${current.year} · ${ratingLabel(current.rating)}</p>
+    </div>
+    <div class="showcase-nav">
+      <button type="button" data-act="prev" aria-label="Previous">Prev</button>
+      <button type="button" data-act="next" aria-label="Next">Next</button>
+      <a href="#/album/${encodeURIComponent(current.id)}">Open</a>
+    </div>
+  </section>`;
+}
+
+function viewDiary() {
+  const rows = diaryEntries(visibleAlbums());
+  const items = rows.length
+    ? rows.map(({ album, at }) => `<li>
+      <a class="diary-row" href="#/album/${encodeURIComponent(album.id)}">
+        <span class="diary-thumb"><img crossorigin="anonymous" src="${esc(art(album))}" alt="" data-title="${esc(album.title)}" width="72" height="72"></span>
+        <span class="diary-copy">
+          <time class="mono" datetime="${esc(at)}">${esc(fmtDate(at))} · ${esc(fmtClock(at))}</time>
+          <strong>${esc(album.title)}</strong>
+          <em>${esc(album.artist)}</em>
+          ${album.note ? `<span class="note">${esc(album.note)}</span>` : ""}
+        </span>
+        <span class="diary-side">
+          <span class="mono">${ratingLabel(album.rating)}</span>
+          <span class="badge">${esc(album.favorite)}</span>
+        </span>
+      </a>
+    </li>`).join("")
+    : `<p class="empty">No listens</p>`;
+  return `<section class="page diary-page">
+    <header class="page-head"><h1>Diary</h1><p class="count">${rows.length} listens</p></header>
+    <ol class="diary">${items}</ol>
+  </section>`;
 }
 
 function viewAlbum(id) {
   const album = id ? albumById(state, id) : null;
   if (!album) {
-    return `<section class="page narrow"><h1 class="display">That record left the room.</h1><p class="lede">It isn't in this browser's diary.</p><a class="acid-btn" href="#/shelf">Back to the shelf</a></section>`;
+    return `<section class="page"><h1>Album</h1><p class="empty">Not in the collection.</p><a class="text-link" href="#/shelf">Collection</a></section>`;
   }
-  const temp = temperature(album);
-  if (ui.scrub[album.id] == null) ui.scrub[album.id] = positionOfFavorite(album);
-  const p = ui.scrub[album.id];
-  const needle = trackAt(album.tracks, p);
-  const total = needle.total;
-  let acc = 0;
-  const ticks = album.tracks.slice(0, -1).map((track) => {
-    acc += track.dur;
-    return `<i style="left:${(acc / total) * 100}%"></i>`;
-  }).join("");
-  const tracks = album.tracks.map((track) => (
-    `<button type="button" data-act="fav" data-id="${esc(album.id)}" data-track="${esc(track.title)}" class="${track.title === album.favorite ? "on" : ""}">${esc(track.title)}</button>`
-  )).join("");
-  const armed = ui.armed === `remove:${album.id}`;
-  const release = armed
-    ? `<button type="button" class="texty danger" data-act="remove-yes" data-id="${esc(album.id)}">Yes — release it</button>`
-    : `<button type="button" class="texty" data-act="arm" data-arm="remove:${esc(album.id)}">Release this record</button>`;
-  return `<section class="album">
-      <div class="kicker"><a href="#/shelf">← Shelf</a><span>fig. 03 — now warming</span><span>played ${album.listens.length}× · mostly ${esc(densestWindow(album))}</span></div>
-      <div class="album-grid">
-        <div class="sleeve">
-          <div class="paper sleeve-card">
-            <div class="thumb large"><img crossorigin="anonymous" src="${esc(artSrc(album))}" alt="${esc(album.title)} by ${esc(album.artist)}" data-title="${esc(album.title)}" width="640" height="640"></div>
-            <p class="sleeve-cap"><em>${esc(album.title)}</em><span>${esc(album.artist)} · ${album.year}</span></p>
-          </div>
-          <div class="sticker acid"><b>${fmtTemp(temp)}</b><small>hottest point</small></div>
-          <div class="sticker cyan"><b>${esc(album.favorite)}</b><small>the trace</small></div>
-        </div>
-        <div class="dossier">
-          <p class="eyebrow">Now warming · ${bandLabel(temp)}</p>
-          <h1 class="display">${esc(album.title)}</h1>
-          <p class="byline">${esc(album.artist)} · ${album.year}</p>
-          <p class="temp-xl" style="color:${tempHex(temp)}">${fmtTemp(temp)}</p>
-          <p class="lede">Hit ${album.feeling}/5. The sleeve cools if you leave it. Logging a play puts the heat back.</p>
-          <div class="scrub" data-id="${esc(album.id)}" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(p * 100)}" aria-label="Song heat scrubber">
-            <div class="scrub-track">${ticks}<div class="scrub-fill" style="width:${p * 100}%"></div><div class="needle" style="left:${p * 100}%"></div></div>
-            <div class="scrub-meta">
-              <span>Under the needle</span>
-              <strong id="scrub-title">${esc(needle.track.title)}</strong>
-              <span id="scrub-time">${fmtDur(needle.elapsed)} / ${fmtDur(needle.total)}</span>
-            </div>
-          </div>
-          <div class="actions">
-            <button type="button" class="acid-btn" data-act="warm" data-id="${esc(album.id)}">+ Warm up <small>Log play</small></button>
-            <a class="ghost-btn" href="#/log">Log a different record</a>
-          </div>
-          <label class="paper liner">
-            <span class="liner-kicker">Liner note · kept on this machine</span>
-            <textarea id="liner" data-id="${esc(album.id)}" maxlength="600">${esc(album.note)}</textarea>
-            <span class="liner-foot"><span id="note-count">${album.note.length} / 600</span><span>fades if you don't play it again</span></span>
-          </label>
-          <div class="faves" role="group" aria-label="Favourite track">${tracks}</div>
-          <div class="feel" role="radiogroup" aria-label="How hard it hit">
-            ${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-act="feel" data-id="${esc(album.id)}" data-n="${n}" aria-checked="${album.feeling === n}" class="${album.feeling >= n ? "on" : ""}">${n}</button>`).join("")}
-            <span>how hard it hit</span>
-          </div>
-          <div class="quiet">${release}</div>
-        </div>
-      </div>
-    </section>`;
-}
-
-function viewClock() {
-  const buckets = hourBuckets(state.albums);
-  const peak = peakStamp(buckets);
-  const buttons = buckets.map((list, hour) => {
-    const angle = (hour / 24) * Math.PI * 2 - Math.PI / 2;
-    const x = 50 + Math.cos(angle) * 44;
-    const y = 50 + Math.sin(angle) * 44;
-    return `<button type="button" class="hour-btn ${ui.hour === hour ? "on" : ""}" data-act="hour" data-hour="${hour}" style="left:${x}%;top:${y}%" aria-pressed="${ui.hour === hour}" aria-label="${pad(hour)}:00, ${list.length} listens">${hour}</button>`;
-  }).join("");
-  let side = "";
-  if (ui.hour == null) {
-    side = `<p class="lede">Every hour is a temperature. Press one to see which records lived there.</p>
-      <p class="peak-copy">Peak is <strong>${peak.label}</strong> · ${peak.count} listens in that hour across the diary.</p>`;
-  } else {
-    const items = buckets[ui.hour];
-    const seen = new Map();
-    for (const item of items) seen.set(item.album.id, item.album);
-    const albums = [...seen.values()].sort((a, b) => temperature(b) - temperature(a));
-    const rows = albums.length
-      ? albums.map((album) => `<a class="mini" href="#/album/${encodeURIComponent(album.id)}"><img crossorigin="anonymous" src="${esc(artSrc(album))}" alt="" data-title="${esc(album.title)}" width="56" height="56"><span><strong>${esc(album.title)}</strong><em>${esc(album.artist)} · ${fmtTemp(temperature(album))}</em></span></a>`).join("")
-      : `<p class="lede">Nothing logged at ${pad(ui.hour)}:00. The hour stayed night.</p>`;
-    side = `<p class="eyebrow">${pad(ui.hour)}:00 · ${items.length} listens</p><div class="mini-list">${rows}</div>`;
-  }
-  return `<section class="page clock-page">
-      <div class="kicker"><span>mixtape° / fig. 04 — the night clock</span><span>a year of listening, read as a disc</span></div>
-      <h1 class="display">When the room stays up.</h1>
-      <div class="clock-grid">
-        <div class="disc">
-          <canvas id="disc" aria-hidden="true"></canvas>
-          <div class="hub">
-            <span class="eyebrow">Night clock</span>
-            <p class="hub-time">${peak.label}</p>
-            <span class="eyebrow">Peak</span>
-          </div>
-          ${buttons}
-        </div>
-        <div class="clock-side">${side}</div>
-      </div>
-    </section>`;
-}
-
-function viewYear() {
-  const months = monthBuckets(state.albums, 2026);
-  const hot = hottestMonth(months);
-  const max = Math.max(1, ...months.map((list) => list.length));
-  const headline = hot.count ? `2026 ran hot in ${hot.name}.` : "2026 hasn't been played yet.";
-  const cols = months.map((list, index) => {
-    const h = Math.max(0.08, list.length / max);
-    const temp = (list.length / max) * 60;
-    return `<button type="button" class="month ${ui.month === index ? "on" : ""}" data-act="month" data-month="${index}" style="--h:${h.toFixed(3)};--c:${tempHex(temp)}" aria-pressed="${ui.month === index}">
-      <span class="bloom"></span>
-      <span class="mlabel">${MONTHS[index].slice(0, 3)}</span>
-      <span class="mcount">${list.length}</span>
+  const spinning = Boolean(ui.spin[album.id]);
+  const seconds = totalSeconds(album.tracks);
+  const tracks = album.tracks.map((track, index) => {
+    const on = track.title === album.favorite;
+    return `<button type="button" class="track${on ? " on" : ""}" data-act="fav" data-id="${esc(album.id)}" data-track="${esc(track.title)}" aria-pressed="${on}">
+      <span class="mono">${String(index + 1).padStart(2, "0")}</span>
+      <span>${esc(track.title)}</span>
+      ${on ? `<span class="badge">Favorite</span>` : `<span></span>`}
+      <span class="mono">${fmtDur(track.dur)}</span>
     </button>`;
   }).join("");
-  let detail = `<p class="lede">Press a month. The hot spots are listens, not decoration.</p>`;
-  if (ui.month != null) {
-    const seen = new Map();
-    for (const item of months[ui.month]) seen.set(item.album.id, item.album);
-    const albums = [...seen.values()].sort((a, b) => temperature(b) - temperature(a));
-    const rows = albums.length
-      ? albums.map((album) => `<a class="mini" href="#/album/${encodeURIComponent(album.id)}"><img crossorigin="anonymous" src="${esc(artSrc(album))}" alt="" data-title="${esc(album.title)}" width="56" height="56"><span><strong>${esc(album.title)}</strong><em>${esc(album.artist)} · ${months[ui.month].filter((item) => item.album.id === album.id).length}× in ${MONTHS[ui.month]}</em></span></a>`).join("")
-      : `<p class="lede">${MONTHS[ui.month]} stayed cool. No listens on the diary.</p>`;
-    detail = `<p class="eyebrow">${MONTHS[ui.month]} · ${months[ui.month].length} listens</p><div class="mini-list">${rows}</div>`;
-  }
-  return `<section class="page">
-      <div class="kicker"><span>mixtape° / fig. 05 — the year</span><span>not a library. a thermal camera.</span></div>
-      <h1 class="display">${esc(headline)}</h1>
-      <p class="lede">${hot.count ? `${hot.count} listens sit in ${hot.name}, more than any other month.` : "Log a listen and the year starts to warm."}</p>
-      <div class="year-sky" role="group" aria-label="Months of 2026">${cols}</div>
-      <div class="year-detail">${detail}</div>
-    </section>`;
-}
-
-function receiptModel() {
-  const now = new Date();
-  const plays = listensSince(state.albums, now.getTime() - 7 * 86400000);
-  /** @type {Map<string, { album: any, count: number, latest: Date }>} */
-  const grouped = new Map();
-  for (const play of plays) {
-    const cur = grouped.get(play.album.id) || { album: play.album, count: 0, latest: play.at };
-    cur.count += 1;
-    if (play.at > cur.latest) cur.latest = play.at;
-    grouped.set(play.album.id, cur);
-  }
-  const rows = [...grouped.values()]
-    .sort((a, b) => temperature(b.album) - temperature(a.album))
-    .map(({ album, count, latest }) => ({
-      title: album.title,
-      artist: album.artist,
-      detail: `${album.favorite} · ${pad(latest.getHours())}:${pad(latest.getMinutes())} · ${count}×`,
-      temp: fmtTemp(temperature(album)),
-    }));
-  const top = ranked(state.albums)[0];
-  return {
-    week: pad(isoWeek(now)),
-    range: weekLabel(now),
-    empty: rows.length === 0,
-    rows,
-    still: top ? fmtTemp(top.temp) : "—",
-    peak: peakStamp(hourBuckets(state.albums)).label,
-    plays: plays.length,
-  };
-}
-
-function viewReport() {
-  const model = receiptModel();
-  const lines = model.empty
-    ? `<p class="receipt-empty">The paper stayed cool.</p><p class="receipt-sub">Nothing logged in the last seven days.</p>`
-    : model.rows.map((row) => `<div class="r-row"><div><strong>${esc(row.title)}</strong><em>${esc(row.artist)}</em><span>${esc(row.detail)}</span></div><b>${esc(row.temp)}</b></div>`).join("");
-  const armed = ui.armed === "reset";
-  const reset = armed
-    ? `<button type="button" class="texty danger" data-act="reset-yes">Yes — restore the winter diary</button>`
-    : `<button type="button" class="texty" data-act="arm" data-arm="reset">Reset the room to the winter diary</button>`;
-  return `<section class="page report-page">
-      <div class="kicker"><span>mixtape° / fig. 06 — the receipt</span><span>posters, pressings, paper</span></div>
-      <h1 class="display">Print it. Pin it. Let it fade.</h1>
-      <p class="lede">Every record you love has a temperature. This is the week, pulled from what you actually logged.</p>
-      <div class="report-actions">
-        <button type="button" class="acid-btn" data-act="save-png">Save PNG</button>
-        <button type="button" class="ghost-btn" data-act="print">Print</button>
+  const listens = album.listens.slice().sort().reverse().map((iso) => `<li class="mono">${esc(fmtDate(iso))} · ${esc(fmtClock(iso))}</li>`).join("");
+  const armed = ui.armed === album.id;
+  const remove = armed
+    ? `<button type="button" class="text-btn" data-act="remove" data-id="${esc(album.id)}">Remove this album</button>`
+    : `<button type="button" class="text-btn" data-act="arm" data-id="${esc(album.id)}">Remove</button>`;
+  return `<section class="detail">
+    <a class="text-link back" href="#/shelf">Collection</a>
+    <div class="detail-stage" style="--glow:${esc(album.glow)}">
+      ${vinyl(album, { open: true, spin: spinning, caption: false })}
+    </div>
+    <div class="detail-copy">
+      <p class="artist">${esc(album.artist)}</p>
+      <h1>${esc(album.title)}</h1>
+      <p class="mono meta-line">${album.year} · ${album.tracks.length} tracks · ${fmtDur(seconds)} · ${ratingLabel(album.rating)}</p>
+      <p class="meta-line">${album.listens.length} listens${lastListen(album) ? ` · ${esc(fmtDate(lastListen(album)))}` : ""}</p>
+      <div class="detail-actions">
+        <button type="button" data-act="spin" data-id="${esc(album.id)}">${spinning ? "Stop" : "Spin"}</button>
+        <button type="button" data-act="quick-log" data-id="${esc(album.id)}">Log listen</button>
       </div>
-      <article class="receipt-sheet paper" id="receipt">
-        <header>
-          <p>MIXTAPE° HEAT REPORT</p>
-          <p>WEEK ${esc(model.week)}</p>
-          <p>${esc(model.range)}</p>
-        </header>
-        <div class="r-rule"></div>
-        ${lines}
-        <div class="r-rule"></div>
-        <dl>
-          <div><dt>Still warm</dt><dd>${esc(model.still)}</dd></div>
-          <div><dt>Peak hour</dt><dd>${esc(model.peak)}</dd></div>
-          <div><dt>Plays this week</dt><dd>${model.plays}</dd></div>
-        </dl>
-        <p class="receipt-fade">fades if you don't play it again.</p>
-        <p class="receipt-foot">A heat report is a weekly thermal receipt. You can actually print it.</p>
-      </article>
-      <div class="quiet">${reset}</div>
-    </section>`;
-}
-
-function viewLog() {
-  const d = ui.draft;
-  const feelings = [1, 2, 3, 4, 5].map((n) => (
-    `<button type="button" data-act="draft-feel" data-n="${n}" class="${Number(d.feeling) >= n ? "on" : ""}" aria-pressed="${d.feeling === String(n)}">${n}</button>`
-  )).join("");
-  const preview = d.cover
-    ? `<img crossorigin="anonymous" src="${esc(d.cover)}" alt="" data-title="${esc(d.title || "sleeve")}" width="240" height="240">`
-    : `<span>No sleeve yet</span>`;
-  return `<section class="page log-page">
-      <div class="kicker"><span>mixtape° / fig. 07 — the booth</span><span>capture a listen</span></div>
-      <h1 class="display">Lay it on the heat.</h1>
-      <form class="paper slip" id="log-form">
-        <div class="slip-top">
-          <div class="slip-cover">${preview}</div>
-          <div>
-            <label><span>Title</span><input name="title" required maxlength="80" value="${esc(d.title)}" autocomplete="off"></label>
-            <label><span>Artist</span><input name="artist" required maxlength="80" value="${esc(d.artist)}" autocomplete="off"></label>
-          </div>
-        </div>
-        <div class="slip-row">
-          <label><span>Year</span><input name="year" inputmode="numeric" maxlength="4" value="${esc(d.year)}"></label>
-          <label class="hour-label"><span>Hour · <b id="hour-out">${pad(Number(d.hour) || 0)}</b></span>
-            <input name="hour" type="range" min="0" max="23" step="1" value="${esc(d.hour)}">
-          </label>
-        </div>
-        <div class="feel" role="group" aria-label="How hard it hit">${feelings}<span>how hard it hit</span></div>
-        <label><span>The track that stayed</span><input name="favorite" maxlength="80" value="${esc(d.favorite)}" placeholder="Side A"></label>
-        <label><span>Liner note</span><textarea name="note" maxlength="600">${esc(d.note)}</textarea></label>
-        <label><span>Cover address · optional</span><input name="cover" type="url" value="${esc(d.cover)}" placeholder="https://"></label>
-        ${ui.error ? `<p class="form-error" role="alert">${esc(ui.error)}</p>` : ""}
-        <div class="actions">
-          <button type="submit" class="acid-btn">Lay it on the heat</button>
-          <button type="button" class="ghost-btn" data-act="find-cover" ${ui.finding ? "disabled" : ""}>${ui.finding ? "Looking…" : "Find the sleeve"}</button>
-        </div>
-      </form>
-    </section>`;
+      <label class="rating-field">Rating
+        <input type="range" min="1" max="10" step="1" value="${Math.round(album.rating * 2)}" data-act="rate" data-id="${esc(album.id)}" aria-valuetext="${ratingLabel(album.rating)}">
+        <span class="mono" id="rating-out">${ratingLabel(album.rating)}</span>
+      </label>
+      <h2>Tracks</h2>
+      <div class="tracks">${tracks}</div>
+      <h2>Note</h2>
+      <textarea id="note" data-id="${esc(album.id)}" maxlength="400" rows="4">${esc(album.note)}</textarea>
+      <h2>Listens</h2>
+      <ul class="listen-list">${listens}</ul>
+      <div class="quiet">${remove}</div>
+    </div>
+  </section>`;
 }
 
 function view(route) {
   if (route.name === "album") return viewAlbum(route.id);
-  if (route.name === "clock") return viewClock();
-  if (route.name === "year") return viewYear();
-  if (route.name === "report") return viewReport();
-  if (route.name === "log") return viewLog();
+  if (route.name === "showcase") return viewShowcase();
+  if (route.name === "diary") return viewDiary();
   return viewShelf();
 }
 
+function renderSheet() {
+  const root = document.getElementById("sheet-root");
+  if (!root) return;
+  if (!ui.sheet) {
+    root.innerHTML = "";
+    return;
+  }
+  const album = ui.sheetAlbum ? albumById(state, ui.sheetAlbum) : null;
+  const today = dateInputValue("");
+  const title = album ? album.title : "";
+  const artist = album ? album.artist : "";
+  const year = album ? String(album.year) : "2026";
+  const note = album ? album.note : "";
+  const favorite = album ? album.favorite : "";
+  const rating = album ? String(album.rating) : "4";
+  const cover = album ? album.cover : "";
+  root.innerHTML = `<div class="sheet-backdrop" data-act="close-sheet"></div>
+    <form class="sheet" id="log-form">
+      <header><h2>${album ? "Log listen" : "Log listen"}</h2><button type="button" data-act="close-sheet">Close</button></header>
+      ${album ? `<p class="sheet-album">${esc(album.title)}<span>${esc(album.artist)}</span></p><input type="hidden" name="albumId" value="${esc(album.id)}">` : ""}
+      <label>Title<input name="title" required maxlength="80" value="${esc(title)}" ${album ? "readonly" : ""} autocomplete="off"></label>
+      <label>Artist<input name="artist" required maxlength="80" value="${esc(artist)}" ${album ? "readonly" : ""} autocomplete="off"></label>
+      <div class="sheet-row">
+        <label>Year<input name="year" inputmode="numeric" maxlength="4" value="${esc(year)}" ${album ? "readonly" : ""}></label>
+        <label>Date<input name="when" type="date" value="${today}" required></label>
+      </div>
+      <label>Rating
+        <input name="rating" type="range" min="0.5" max="5" step="0.5" value="${esc(rating)}">
+        <span class="mono" id="sheet-rating">${ratingLabel(Number(rating))}</span>
+      </label>
+      <label>Favorite track<input name="favorite" maxlength="80" value="${esc(favorite)}"></label>
+      <label>Note<textarea name="note" maxlength="400" rows="3">${esc(note)}</textarea></label>
+      ${album ? "" : `<label>Cover<input name="cover" type="url" value="${esc(cover)}" placeholder="https://"></label>`}
+      ${ui.error ? `<p class="form-error" role="alert">${esc(ui.error)}</p>` : ""}
+      <div class="sheet-actions">
+        <button type="submit" class="solid">Save</button>
+        ${album ? "" : `<button type="button" data-act="find-cover" ${ui.finding ? "disabled" : ""}>${ui.finding ? "Searching" : "Find cover"}</button>`}
+      </div>
+    </form>`;
+  const form = document.getElementById("log-form");
+  if (form) requestAnimationFrame(() => form.classList.add("open"));
+  const backdrop = root.querySelector(".sheet-backdrop");
+  if (backdrop) requestAnimationFrame(() => backdrop.classList.add("open"));
+}
+
 let lastKey = "";
-/** @param {boolean} fromRoute */
-function render(fromRoute) {
+/** @param {boolean} [routeChange] */
+function render(routeChange) {
   const route = parseHash();
   const key = `${route.name}/${route.id || ""}`;
   const jumped = key !== lastKey;
   lastKey = key;
   const app = document.getElementById("app");
-  if (!app) return;
-  document.body.dataset.art = state.art;
-  app.innerHTML = view(route);
-  syncNav(route.name);
-  paintDisc();
-  if (jumped) window.scrollTo(0, 0);
-  if (jumped && fromRoute) {
-    const heading = app.querySelector("h1");
-    if (heading instanceof HTMLElement) heading.setAttribute("tabindex", "-1");
-  }
+  if (app) app.innerHTML = view(route);
+  syncChrome(route.name === "album" ? "shelf" : route.name);
+  renderSearchPanel();
+  paintGlows();
+  if (jumped && routeChange) window.scrollTo(0, 0);
 }
 
-function paintScrub(id, value) {
-  const album = albumById(state, id);
-  if (!album) return;
-  const p = Math.max(0, Math.min(1, value));
-  ui.scrub[id] = p;
-  const info = trackAt(album.tracks, p);
-  const title = document.getElementById("scrub-title");
-  const time = document.getElementById("scrub-time");
-  const bar = document.querySelector(".scrub");
-  if (title) title.textContent = info.track.title;
-  if (time) time.textContent = `${fmtDur(info.elapsed)} / ${fmtDur(info.total)}`;
-  const fill = document.querySelector(".scrub-fill");
-  const needle = document.querySelector(".needle");
-  if (fill instanceof HTMLElement) fill.style.width = `${p * 100}%`;
-  if (needle instanceof HTMLElement) needle.style.left = `${p * 100}%`;
-  if (bar) bar.setAttribute("aria-valuenow", String(Math.round(p * 100)));
+function renderSearchPanel() {
+  const panel = document.getElementById("search-panel");
+  if (!(panel instanceof HTMLElement)) return;
+  if (!ui.panel || !ui.query.trim()) {
+    panel.hidden = true;
+    panel.innerHTML = "";
+    return;
+  }
+  const matches = filterAlbums(state.albums, ui.query).slice(0, 8);
+  panel.hidden = false;
+  panel.innerHTML = matches.length
+    ? matches.map((album) => `<a href="#/album/${encodeURIComponent(album.id)}">${esc(album.title)}<span>${esc(album.artist)}</span></a>`).join("")
+    : `<p>No albums</p>`;
 }
 
-function paintDisc() {
-  const canvas = document.getElementById("disc");
-  if (!(canvas instanceof HTMLCanvasElement)) return;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const css = canvas.clientWidth || 480;
-  const size = Math.max(32, Math.round(css * dpr));
-  canvas.width = size;
-  canvas.height = size;
-  const buckets = hourBuckets(state.albums);
-  const counts = buckets.map((list) => list.length);
-  const max = Math.max(1, ...counts);
-  const cx = size / 2;
-  const slices = 144;
-  for (let i = 0; i < slices; i += 1) {
-    const hourPos = (i / slices) * 24;
-    const h0 = Math.floor(hourPos) % 24;
-    const h1 = (h0 + 1) % 24;
-    const f = hourPos - Math.floor(hourPos);
-    const count = counts[h0] * (1 - f) + counts[h1] * f;
-    const a0 = (i / slices) * Math.PI * 2 - Math.PI / 2;
-    const a1 = ((i + 1) / slices) * Math.PI * 2 - Math.PI / 2;
-    ctx.beginPath();
-    ctx.moveTo(cx, cx);
-    ctx.arc(cx, cx, size * 0.5, a0, a1);
-    ctx.closePath();
-    ctx.fillStyle = tempHex((count / max) * 60);
-    ctx.fill();
-  }
-  ctx.globalCompositeOperation = "destination-in";
-  ctx.beginPath();
-  ctx.arc(cx, cx, size * 0.5 - 1, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.globalCompositeOperation = "source-over";
-  if (ui.hour != null) {
-    const a0 = (ui.hour / 24) * Math.PI * 2 - Math.PI / 2;
-    const a1 = ((ui.hour + 1) / 24) * Math.PI * 2 - Math.PI / 2;
-    ctx.beginPath();
-    ctx.arc(cx, cx, size * 0.46, a0, a1);
-    ctx.strokeStyle = "#e9ff3b";
-    ctx.lineWidth = Math.max(4, size * 0.016);
-    ctx.stroke();
-  }
+function paintGlows() {
+  document.querySelectorAll("img[data-glow]").forEach((node) => {
+    if (!(node instanceof HTMLImageElement)) return;
+    const piece = node.closest(".vinyl-piece");
+    if (!(piece instanceof HTMLElement)) return;
+    const apply = () => {
+      if (!node.naturalWidth) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = 8;
+      canvas.height = 8;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+      try {
+        ctx.drawImage(node, 0, 0, 8, 8);
+        const data = ctx.getImageData(0, 0, 8, 8).data;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        const count = data.length / 4;
+        for (let i = 0; i < data.length; i += 4) {
+          r += data[i];
+          g += data[i + 1];
+          b += data[i + 2];
+        }
+        piece.style.setProperty("--glow", `rgb(${Math.round(r / count)}, ${Math.round(g / count)}, ${Math.round(b / count)})`);
+      } catch {
+        /* remote cover blocked the sample; the seed color remains */
+      }
+    };
+    if (node.complete) apply();
+    else node.addEventListener("load", apply, { once: true });
+  });
+}
+
+function shiftShowcase(delta) {
+  const albums = visibleAlbums();
+  if (!albums.length) return;
+  ui.showcase = (ui.showcase + delta + albums.length) % albums.length;
+  render(false);
+}
+
+function openSheet(albumId) {
+  ui.sheet = true;
+  ui.sheetAlbum = albumId;
+  ui.error = "";
+  renderSheet();
+}
+
+function closeSheet() {
+  ui.sheet = false;
+  ui.sheetAlbum = null;
+  ui.error = "";
+  renderSheet();
 }
 
 /** @param {HTMLElement} el */
 function onClick(el) {
   const act = el.dataset.act;
   if (!act) return;
-  if (act === "band") {
-    ui.band = el.dataset.band || "all";
-    const shelf = document.querySelector(".shelf");
-    const count = document.querySelector(".shelf-count");
-    if (shelf) shelf.innerHTML = shelfRows();
-    if (count) count.textContent = `${shelfEntries().length} on the shelf · cold records drift ultraviolet`;
-    document.querySelectorAll("[data-act='band']").forEach((node) => {
-      if (!(node instanceof HTMLElement)) return;
-      const on = node.dataset.band === ui.band;
-      node.classList.toggle("on", on);
-      node.setAttribute("aria-pressed", on ? "true" : "false");
-    });
-    return;
-  }
-  if (act === "art") {
-    state.art = el.dataset.art === "original" ? "original" : "thermal";
-    saveState(state);
-    render(false);
-    return;
-  }
-  if (act === "warm") {
-    const result = logPlay(state, el.dataset.id || "");
-    if (result) {
-      announce(`Logged a play. ${fmtTemp(result.from)} rose to ${fmtTemp(result.to)}.`);
-      render(false);
+  if (act === "prev") shiftShowcase(-1);
+  if (act === "next") shiftShowcase(1);
+  if (act === "focus") {
+    const index = Number(el.dataset.index);
+    const albums = visibleAlbums();
+    if (index === ui.showcase && albums[index]) {
+      go(`#/album/${encodeURIComponent(albums[index].id)}`);
+      return;
     }
-    return;
+    ui.showcase = index;
+    render(false);
+  }
+  if (act === "spin") {
+    const id = el.dataset.id || "";
+    ui.spin[id] = !ui.spin[id];
+    render(false);
+  }
+  if (act === "quick-log") {
+    openSheet(el.dataset.id || null);
   }
   if (act === "fav") {
-    const id = el.dataset.id || "";
-    const track = el.dataset.track || "";
-    setFavorite(state, id, track);
-    const album = albumById(state, id);
-    if (album) ui.scrub[id] = positionOfFavorite(album);
+    setFavorite(state, el.dataset.id || "", el.dataset.track || "");
     render(false);
-    return;
-  }
-  if (act === "feel") {
-    setFeeling(state, el.dataset.id || "", Number(el.dataset.n));
-    render(false);
-    return;
-  }
-  if (act === "hour") {
-    const hour = Number(el.dataset.hour);
-    ui.hour = ui.hour === hour ? null : hour;
-    render(false);
-    return;
-  }
-  if (act === "month") {
-    const month = Number(el.dataset.month);
-    ui.month = ui.month === month ? null : month;
-    render(false);
-    return;
   }
   if (act === "arm") {
-    ui.armed = el.dataset.arm || "";
+    ui.armed = el.dataset.id || "";
     render(false);
-    return;
   }
-  if (act === "remove-yes") {
+  if (act === "remove") {
     removeAlbum(state, el.dataset.id || "");
     ui.armed = "";
-    announce("Released from the diary.");
+    announce("Removed.");
     location.hash = "#/shelf";
-    return;
   }
-  if (act === "reset-yes") {
-    state = resetState();
-    ui.armed = "";
-    ui.hour = null;
-    ui.month = null;
-    ui.scrub = {};
-    announce("The winter diary is back in the room.");
-    render(false);
-    return;
-  }
-  if (act === "draft-feel") {
-    ui.draft.feeling = el.dataset.n || "4";
-    render(false);
-    return;
-  }
-  if (act === "find-cover") {
-    findCover();
-    return;
-  }
-  if (act === "save-png") {
-    savePng();
-    return;
-  }
-  if (act === "print") {
-    window.print();
-  }
+  if (act === "close-sheet") closeSheet();
+  if (act === "find-cover") findCover();
 }
 
 async function findCover() {
-  const title = ui.draft.title.trim();
-  const artist = ui.draft.artist.trim();
+  const form = document.getElementById("log-form");
+  if (!(form instanceof HTMLFormElement)) return;
+  const title = String(new FormData(form).get("title") || "").trim();
+  const artist = String(new FormData(form).get("artist") || "").trim();
   if (!title || !artist) {
-    ui.error = "Title and artist first — then the sleeve can be found.";
-    render(false);
+    ui.error = "Title and artist required.";
+    renderSheet();
     return;
   }
   ui.finding = true;
   ui.error = "";
-  render(false);
+  renderSheet();
   try {
-    const q = encodeURIComponent(`${title} ${artist}`);
-    const res = await fetch(`https://itunes.apple.com/search?term=${q}&entity=album&limit=8`);
-    if (!res.ok) throw new Error("search failed");
+    const res = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(`${title} ${artist}`)}&entity=album&limit=6`);
+    if (!res.ok) throw new Error("search");
     const data = await res.json();
     const results = Array.isArray(data.results) ? data.results : [];
     const hit = results.find((row) => String(row.collectionName || "").toLowerCase().includes(title.toLowerCase().slice(0, 4))) || results[0];
-    if (!hit || !hit.artworkUrl100) {
-      ui.error = "No sleeve came back. Paste an image address, or leave it and a plate will be printed.";
-    } else {
-      ui.draft.cover = String(hit.artworkUrl100).replace("100x100bb", "600x600bb");
-      ui.error = "";
-    }
+    const cover = hit && hit.artworkUrl100 ? String(hit.artworkUrl100).replace("100x100bb", "600x600bb") : "";
+    ui.finding = false;
+    renderSheet();
+    const input = document.querySelector("#log-form input[name='cover']");
+    const titleInput = document.querySelector("#log-form input[name='title']");
+    const artistInput = document.querySelector("#log-form input[name='artist']");
+    if (input instanceof HTMLInputElement) input.value = cover;
+    if (titleInput instanceof HTMLInputElement) titleInput.value = title;
+    if (artistInput instanceof HTMLInputElement) artistInput.value = artist;
+    if (!cover) ui.error = "No cover found.";
   } catch {
-    ui.error = "The sleeve search didn't answer. You can still log the listen.";
+    ui.finding = false;
+    ui.error = "Cover search failed.";
+    renderSheet();
   }
-  ui.finding = false;
-  render(false);
 }
 
-async function savePng() {
-  const canvas = document.createElement("canvas");
-  if (document.fonts?.ready) {
-    try { await document.fonts.ready; } catch { /* draw with fallbacks */ }
+function toggleTheme(event) {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  const apply = () => {
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem(themeKey, next); } catch { /* ignore */ }
+    syncChrome(parseHash().name === "album" ? "shelf" : parseHash().name);
+  };
+  const reduced = reduce || !document.startViewTransition;
+  if (reduced) {
+    apply();
+    return;
   }
-  paintReceipt(canvas, receiptModel());
-  const ok = await downloadReceipt(canvas);
-  announce(ok ? "Heat report saved." : "Could not save the report.");
+  document.documentElement.dataset.vt = "theme";
+  const x = event instanceof MouseEvent ? event.clientX : window.innerWidth - 80;
+  const y = event instanceof MouseEvent ? event.clientY : 40;
+  const transition = document.startViewTransition(apply);
+  transition.ready.then(() => {
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    document.documentElement.animate(
+      { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      { duration: 520, easing: "cubic-bezier(.22,.8,.2,1)", pseudoElement: "::view-transition-new(root)" },
+    );
+  }).catch(() => {});
+  transition.finished.finally(() => { delete document.documentElement.dataset.vt; });
 }
 
-function readDraft(form) {
-  /** @type {Array<keyof typeof ui.draft>} */
-  const keys = ["title", "artist", "year", "cover", "note", "favorite", "hour"];
-  for (const key of keys) {
-    const el = form.elements.namedItem(key);
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) ui.draft[key] = el.value;
+function go(hash) {
+  const apply = () => { location.hash = hash; };
+  if (reduce || !document.startViewTransition) {
+    apply();
+    return;
   }
+  document.documentElement.dataset.vt = "route";
+  const transition = document.startViewTransition(() => {
+    apply();
+    render(true);
+  });
+  transition.finished.finally(() => { delete document.documentElement.dataset.vt; });
+}
+
+/** @param {HTMLFormElement} form */
+function readFields(form) {
+  const draft = { title: "", artist: "", year: "", cover: "", note: "", favorite: "", rating: "4", when: "", albumId: "" };
+  for (const name of /** @type {Array<keyof typeof draft>} */ (Object.keys(draft))) {
+    const el = form.elements.namedItem(name);
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) draft[name] = el.value;
+  }
+  return draft;
 }
 
 function bind() {
   document.body.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
+    const link = target.closest("a[href^='#/']");
+    if (link instanceof HTMLAnchorElement && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0) {
+      event.preventDefault();
+      ui.panel = false;
+      go(link.getAttribute("href") || "#/shelf");
+      return;
+    }
     const el = target.closest("[data-act]");
     if (el instanceof HTMLElement) onClick(el);
   });
   document.body.addEventListener("input", (event) => {
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
-    if (target.id === "q" && target instanceof HTMLInputElement) {
+    if (target instanceof HTMLInputElement && target.id === "q") {
       ui.query = target.value;
-      const shelf = document.querySelector(".shelf");
-      const count = document.querySelector(".shelf-count");
-      if (shelf) shelf.innerHTML = shelfRows();
-      if (count) count.textContent = `${shelfEntries().length} on the shelf · cold records drift ultraviolet`;
+      ui.panel = true;
+      ui.showcase = 0;
+      render(false);
+      target.focus();
       return;
     }
-    if (target.id === "liner" && target instanceof HTMLTextAreaElement) {
+    if (target instanceof HTMLTextAreaElement && target.id === "note") {
       setNote(state, target.dataset.id || "", target.value);
-      const count = document.getElementById("note-count");
-      if (count) count.textContent = `${target.value.length} / 600`;
       return;
     }
-    if (target instanceof HTMLFormElement || target.closest("#log-form")) {
-      const form = target.closest("#log-form");
-      if (form instanceof HTMLFormElement) readDraft(form);
-      if (target instanceof HTMLInputElement && target.name === "hour") {
-        const out = document.getElementById("hour-out");
-        if (out) out.textContent = pad(Number(target.value) || 0);
+    if (target instanceof HTMLInputElement && target.dataset.act === "rate") {
+      const rating = Number(target.value) / 2;
+      setRating(state, target.dataset.id || "", rating);
+      const out = document.getElementById("rating-out");
+      if (out) out.textContent = ratingLabel(rating);
+      const meta = document.querySelector(".meta-line");
+      if (meta) {
+        const album = albumById(state, target.dataset.id || "");
+        if (album) meta.textContent = `${album.year} · ${album.tracks.length} tracks · ${fmtDur(totalSeconds(album.tracks))} · ${ratingLabel(album.rating)}`;
       }
+      return;
+    }
+    if (target instanceof HTMLInputElement && target.name === "rating") {
+      const out = document.getElementById("sheet-rating");
+      if (out) out.textContent = ratingLabel(Number(target.value));
     }
   });
   document.body.addEventListener("submit", (event) => {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement) || form.id !== "log-form") return;
-    event.preventDefault();
-    readDraft(form);
-    if (!ui.draft.title.trim() || !ui.draft.artist.trim()) {
-      ui.error = "A record needs a title and an artist.";
-      render(false);
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.id === "search-form") {
+      event.preventDefault();
+      const first = filterAlbums(state.albums, ui.query)[0];
+      if (first) go(`#/album/${encodeURIComponent(first.id)}`);
       return;
     }
-    const album = addAlbum(state, ui.draft);
-    ui.error = "";
-    ui.draft = {
-      title: "", artist: "", year: "2026", cover: "", note: "", favorite: "",
-      hour: String(new Date().getHours()), feeling: "4",
-    };
-    announce(`${album.title} is on the heat.`);
-    location.hash = `#/album/${encodeURIComponent(album.id)}`;
+    if (form.id !== "log-form") return;
+    event.preventDefault();
+    const draft = readFields(form);
+    if (!draft.title.trim() || !draft.artist.trim()) {
+      ui.error = "Title and artist required.";
+      renderSheet();
+      return;
+    }
+    const album = saveListen(state, draft);
+    if (!album) {
+      ui.error = "Could not save.";
+      renderSheet();
+      return;
+    }
+    closeSheet();
+    announce("Saved.");
+    go(`#/album/${encodeURIComponent(album.id)}`);
   });
-  document.body.addEventListener("pointerover", (event) => {
+  document.body.addEventListener("pointermove", (event) => {
+    if (!window.matchMedia("(hover: hover)").matches) return;
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const row = target.closest(".row");
-    if (row instanceof HTMLElement && row.dataset.id) ui.hoverId = row.dataset.id;
+    const piece = target.closest(".vinyl-piece");
+    if (!(piece instanceof HTMLElement)) return;
+    const rect = piece.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width - 0.5;
+    const y = (event.clientY - rect.top) / rect.height - 0.5;
+    piece.style.setProperty("--rx", `${(-y * 6).toFixed(2)}deg`);
+    piece.style.setProperty("--ry", `${(x * 8).toFixed(2)}deg`);
+    piece.style.setProperty("--gx", `${50 + x * 36}%`);
+    piece.style.setProperty("--gy", `${36 + y * 28}%`);
   });
   document.body.addEventListener("pointerout", (event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    const row = target.closest(".row");
-    if (!(row instanceof HTMLElement)) return;
-    const next = event.relatedTarget instanceof Element ? event.relatedTarget.closest(".row") : null;
-    if (!next) ui.hoverId = null;
-  });
-  document.body.addEventListener("pointerdown", (event) => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const bar = target.closest(".scrub");
-    if (!(bar instanceof HTMLElement)) return;
-    event.preventDefault();
-    const id = bar.dataset.id || "";
-    const move = (ev) => {
-      const rect = bar.getBoundingClientRect();
-      const p = rect.width ? (ev.clientX - rect.left) / rect.width : 0;
-      paintScrub(id, p);
-    };
-    move(event);
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
+    const piece = target.closest(".vinyl-piece");
+    if (!(piece instanceof HTMLElement)) return;
+    const next = event.relatedTarget instanceof Element ? event.relatedTarget.closest(".vinyl-piece") : null;
+    if (next === piece) return;
+    piece.style.setProperty("--rx", "0deg");
+    piece.style.setProperty("--ry", "0deg");
   });
   document.body.addEventListener("keydown", (event) => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement) || !target.classList.contains("scrub")) return;
-    const id = target.dataset.id || "";
-    const cur = ui.scrub[id] ?? 0;
-    if (event.key === "ArrowRight") {
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && key === "k") {
       event.preventDefault();
-      paintScrub(id, cur + 0.02);
-    } else if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      paintScrub(id, cur - 0.02);
+      const input = document.getElementById("q");
+      if (input instanceof HTMLInputElement) {
+        input.focus();
+        input.select();
+        ui.panel = true;
+        renderSearchPanel();
+      }
+      return;
     }
+    if (event.key === "Escape") {
+      if (ui.sheet) closeSheet();
+      else if (ui.panel) {
+        ui.panel = false;
+        renderSearchPanel();
+      }
+      return;
+    }
+    const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
+    if (typing || parseHash().name !== "showcase") return;
+    if (event.key === "ArrowRight") shiftShowcase(1);
+    if (event.key === "ArrowLeft") shiftShowcase(-1);
+  });
+  const carouselWheel = (event) => {
+    const carousel = document.getElementById("carousel");
+    if (!carousel || !(event.target instanceof Node) || !carousel.contains(event.target)) return;
+    event.preventDefault();
+    const now = Date.now();
+    if (now - carouselWheel.last < 520) return;
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    if (Math.abs(delta) < 8) return;
+    carouselWheel.last = now;
+    shiftShowcase(delta > 0 ? 1 : -1);
+  };
+  carouselWheel.last = 0;
+  document.addEventListener("wheel", carouselWheel, { passive: false });
+
+  let drag = /** @type {{ x: number, y: number } | null} */ (null);
+  document.body.addEventListener("pointerdown", (event) => {
+    const carousel = document.getElementById("carousel");
+    if (!carousel || !(event.target instanceof Node) || !carousel.contains(event.target)) return;
+    if (event.target instanceof Element && event.target.closest("a, button")) return;
+    drag = { x: event.clientX, y: event.clientY };
+  });
+  document.body.addEventListener("pointerup", (event) => {
+    if (!drag) return;
+    const dx = event.clientX - drag.x;
+    drag = null;
+    if (Math.abs(dx) > 48) shiftShowcase(dx < 0 ? 1 : -1);
+  });
+
+  document.getElementById("theme-btn")?.addEventListener("click", toggleTheme);
+  document.getElementById("log-btn")?.addEventListener("click", () => openSheet(null));
+  document.getElementById("q")?.addEventListener("focus", () => {
+    ui.panel = true;
+    renderSearchPanel();
   });
   document.body.addEventListener("error", (event) => {
     const img = event.target;
     if (!(img instanceof HTMLImageElement) || img.dataset.fallback === "1") return;
     img.dataset.fallback = "1";
-    img.src = plate(img.dataset.title || "mixtape");
+    img.src = plate(img.dataset.title || "Album");
   }, true);
-  window.addEventListener("hashchange", () => render(true));
-  window.addEventListener("resize", () => {
-    resizeField();
-    paintDisc();
+  window.addEventListener("hashchange", () => {
+    if (document.documentElement.dataset.vt === "route") return;
+    render(true);
   });
-  document.getElementById("trail-btn")?.addEventListener("click", () => {
-    if (reduce) return;
-    state.trail = !state.trail;
-    saveState(state);
-    syncTrailButton();
-  });
-}
-
-function resizeField() {
-  if (!(fieldCanvas instanceof HTMLCanvasElement)) return;
-  const dpr = Math.min(1.5, window.devicePixelRatio || 1);
-  const scale = reduce ? 0.55 : 0.78;
-  const w = Math.max(1, Math.round(window.innerWidth * dpr * scale));
-  const h = Math.max(1, Math.round(window.innerHeight * dpr * scale));
-  if (fieldCanvas.width !== w) fieldCanvas.width = w;
-  if (fieldCanvas.height !== h) fieldCanvas.height = h;
-}
-
-function depositTrail(dt) {
-  if (!trailCtx || reduce || !state.trail) return;
-  pointer.px += (pointer.x - pointer.px) * Math.min(1, dt * 8);
-  pointer.py += (pointer.y - pointer.py) * Math.min(1, dt * 8);
-  trailCtx.globalCompositeOperation = "source-over";
-  trailCtx.fillStyle = `rgba(0,0,0,${Math.min(1, dt * 1.15)})`;
-  trailCtx.fillRect(0, 0, trail.width, trail.height);
-  trailCtx.globalCompositeOperation = "lighter";
-  const x = (pointer.px / Math.max(1, window.innerWidth)) * trail.width;
-  const y = (pointer.py / Math.max(1, window.innerHeight)) * trail.height;
-  const glow = trailCtx.createRadialGradient(x, y, 0, x, y, 28);
-  glow.addColorStop(0, `rgba(255,255,255,${Math.min(1, dt * 8)})`);
-  glow.addColorStop(1, "rgba(255,255,255,0)");
-  trailCtx.fillStyle = glow;
-  trailCtx.beginPath();
-  trailCtx.arc(x, y, 28, 0, Math.PI * 2);
-  trailCtx.fill();
-}
-
-function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrame) / 1000);
-  lastFrame = now;
-  const album = roomAlbum();
-  const temp = album ? temperature(album) : 18;
-  const warmTarget = (temp / 60) * 0.36 - 0.16;
-  const seedTarget = album ? hashSeed(album.id) : 4.2;
-  const glide = reduce ? 1 : 1 - Math.pow(0.025, dt);
-  warm += (warmTarget - warm) * glide;
-  seed += (seedTarget - seed) * glide * 0.65;
-  depositTrail(dt);
-  const u = pointer.px / Math.max(1, window.innerWidth);
-  const v = 1 - pointer.py / Math.max(1, window.innerHeight);
-  const trailOn = state.trail && !reduce;
-  field?.draw({
-    time: reduce ? 9.5 : (now - frameStart) / 1000,
-    warm,
-    seed,
-    trail: trailOn ? trail : null,
-    trailAmt: trailOn ? 0.55 : 0,
-    spots: [
-      { u: 0.46, v: 0.62, r: 0.38, s: 0.18 + warm * 0.45 },
-      { u: 0.74, v: 0.38, r: 0.26, s: 0.08 + warm * 0.2 },
-      { u, v, r: 0.09, s: trailOn ? 0.22 : 0 },
-      { u: 0.08, v: 0.12, r: 0.3, s: -0.22 },
-      { u: 0.92, v: 0.9, r: 0.28, s: -0.16 },
-      { u: 0.5, v: 0.08, r: 0.22, s: -0.08 },
-    ],
-  });
-  const readout = document.getElementById("room-temp");
-  if (readout) {
-    readout.textContent = fmtTemp(temp);
-    readout.style.color = tempHex(temp);
-  }
-  const mark = document.querySelector(".wm");
-  if (mark instanceof HTMLElement && !reduce) {
-    const dx = pointer.x / Math.max(1, window.innerWidth) - 0.5;
-    const dy = pointer.y / Math.max(1, window.innerHeight) - 0.5;
-    mark.style.setProperty("--shx", `${dx * 14}px`);
-    mark.style.setProperty("--shy", `${dy * 10}px`);
-  }
-  if (!document.hidden) requestAnimationFrame(frame);
-  else hidden = true;
-}
-
-let hidden = false;
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && hidden) {
-    hidden = false;
-    lastFrame = performance.now();
-    requestAnimationFrame(frame);
-  }
-});
-
-window.addEventListener("pointermove", (event) => {
-  pointer.x = event.clientX;
-  pointer.y = event.clientY;
-});
-
-function installGrain() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 140;
-  canvas.height = 140;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const image = ctx.createImageData(140, 140);
-  for (let i = 0; i < image.data.length; i += 4) {
-    const v = 80 + Math.random() * 140;
-    image.data[i] = v;
-    image.data[i + 1] = v;
-    image.data[i + 2] = v;
-    image.data[i + 3] = 255;
-  }
-  ctx.putImageData(image, 0, 0);
-  document.documentElement.style.setProperty("--grain", `url("${canvas.toDataURL()}")`);
 }
 
 if (!location.hash) history.replaceState(null, "", "#/shelf");
-installGrain();
-syncTrailButton();
 bind();
-resizeField();
+syncChrome("shelf");
 render(false);
-requestAnimationFrame(frame);

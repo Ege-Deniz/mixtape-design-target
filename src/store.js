@@ -1,62 +1,23 @@
-/** Diary persistence. The winter 2026 room is seeded once, then this browser keeps the heat. */
+/** Album diary. Persists in this browser. */
 
-import { TAU_DAYS, esc, formatLocal, monthBuckets, hottestMonth, temperature } from "./heat.js";
+import { formatLocal } from "./format.js";
 
-const KEY = "mixtape-heat-v1";
+const KEY = "mixtape-diary-v1";
 
-/** The afternoon the seeded room was tuned for. */
-export const ANCHOR = new Date(2026, 11, 1, 16, 0, 0, 0);
-
-/**
- * @param {string} mbid
- * @param {number} [size]
- */
-export function coverURL(mbid, size = 500) {
-  return `https://coverartarchive.org/release-group/${mbid}/front-${size}`;
+/** @param {string} mbid */
+export function coverURL(mbid) {
+  return `https://coverartarchive.org/release-group/${mbid}/front-500`;
 }
 
 /**
  * @typedef {{ title: string, dur: number }} Track
  * @typedef {{
- *   id: string, title: string, artist: string, year: number, cover: string,
- *   tracks: Track[], favorite: string, note: string, feeling: number,
- *   heat: number, lastPlayed: string, listens: string[], seed: boolean
+ *   id: string, title: string, artist: string, year: number, cover: string, glow: string,
+ *   tracks: Track[], favorite: string, note: string, rating: number,
+ *   listens: string[], seed: boolean
  * }} Album
+ * @typedef {{ version: number, albums: Album[] }} Diary
  */
-
-/**
- * @param {number} days
- * @param {number} hh
- * @param {number} mm
- */
-function atDaysAgo(days, hh, mm) {
-  const d = new Date(ANCHOR.getTime());
-  d.setDate(d.getDate() - days);
-  d.setHours(hh, mm, 0, 0);
-  return d;
-}
-
-/**
- * Heat stored at lastPlayed so the record reads `target` on the anchor afternoon.
- * If the preferred gap is too long for a 60° ceiling, the last play moves closer.
- * @param {number} target
- * @param {number} preferredDays
- * @param {number} hh
- * @param {number} mm
- */
-function place(target, preferredDays, hh, mm) {
-  let days = preferredDays;
-  let when = atDaysAgo(days, hh, mm);
-  let decay = Math.exp(-(ANCHOR.getTime() - when.getTime()) / 86400000 / TAU_DAYS);
-  let heat = target / decay;
-  while (heat > 59.5 && days > 0) {
-    days -= 1;
-    when = atDaysAgo(days, hh, mm);
-    decay = Math.exp(-(ANCHOR.getTime() - when.getTime()) / 86400000 / TAU_DAYS);
-    heat = target / decay;
-  }
-  return { when, heat: Math.min(60, heat) };
-}
 
 /** @type {Array<[string, number, number, number, number]>} */
 const HISTORY = [
@@ -97,210 +58,70 @@ const HISTORY = [
 
 /** @returns {Album[]} */
 export function createSeed() {
-  /** @type {Array<{
-   *   id: string, title: string, artist: string, year: number, mbid: string,
-   *   target: number, days: number, hh: number, mm: number, feeling: number,
- *   favorite: string, note: string, tracks: Array<[string, number]>
- * }>} */
   const books = [
-    {
-      id: "voodoo", title: "Voodoo", artist: "D'Angelo", year: 2000,
-      mbid: "9605c075-c64c-366b-ad7f-ec98523fc162",
-      target: 52, days: 0, hh: 1, mm: 40, feeling: 5,
-      favorite: "Untitled (How Does It Feel)",
-      note: "Played till it glowed. The room stayed warm after the needle lifted.",
-      tracks: [
-        ["Playa Playa", 279], ["Devil's Pie", 326], ["The Line", 262],
-        ["Send It On", 340], ["One Mo' Gin", 478], ["Untitled (How Does It Feel)", 430],
-        ["Africa", 373],
-      ],
-    },
-    {
-      id: "blonde", title: "Blonde", artist: "Frank Ocean", year: 2016,
-      mbid: "0da340a0-6ad7-4fc2-a272-6f94393a7831",
-      target: 41, days: 2, hh: 3, mm: 12, feeling: 5,
-      favorite: "Nights",
-      note: "Nights, seventeen times. The beat switch felt like a door closing.",
-      tracks: [
-        ["Nikes", 314], ["Ivy", 249], ["Pink + White", 185], ["Solo", 257],
-        ["Self Control", 249], ["Nights", 307], ["White Ferrari", 248],
-        ["Godspeed", 177], ["Futura Free", 564],
-      ],
-    },
-    {
-      id: "chroma", title: "CHROMAKOPIA", artist: "Tyler, The Creator", year: 2024,
-      mbid: "ae229bdd-2179-440c-bc78-acf0952914d4",
-      target: 37, days: 5, hh: 0, mm: 48, feeling: 4,
-      favorite: "Noid",
-      note: "Masks on the table. I logged it hot and haven't put it down.",
-      tracks: [
-        ["St. Chroma", 197], ["Rah Tah Tah", 162], ["Noid", 204],
-        ["Darling, I", 228], ["Hey Jane", 248], ["Sticky", 249],
-        ["Take Your Mask Off", 253], ["Tomorrow", 228],
-      ],
-    },
-    {
-      id: "untrue", title: "Untrue", artist: "Burial", year: 2007,
-      mbid: "fddedc4f-7a2e-3d7d-9ec5-1705c416f3f4",
-      target: 33, days: 1, hh: 4, mm: 5, feeling: 5,
-      favorite: "Archangel",
-      note: "Burial, always after four. The rain is the rhythm section.",
-      tracks: [
-        ["Archangel", 201], ["Near Dark", 234], ["Ghost Hardware", 276],
-        ["Endorphin", 178], ["Etched Headplate", 336], ["Untrue", 246],
-        ["Shell of Light", 274], ["Dog Shelter", 179],
-      ],
-    },
-    {
-      id: "tpab", title: "To Pimp a Butterfly", artist: "Kendrick Lamar", year: 2015,
-      mbid: "d9103c72-3807-4378-9ce7-b6f3e8fdd547",
-      target: 31, days: 13, hh: 23, mm: 5, feeling: 5,
-      favorite: "Alright",
-      note: "The whole side feels like a letter you weren't supposed to open yet.",
-      tracks: [
-        ["Wesley's Theory", 287], ["King Kunta", 234], ["These Walls", 301],
-        ["Alright", 219], ["Hood Politics", 292], ["The Blacker the Berry", 328],
-        ["i", 313], ["Mortal Man", 726],
-      ],
-    },
-    {
-      id: "rainbows", title: "In Rainbows", artist: "Radiohead", year: 2007,
-      mbid: "6e335887-60ba-38f0-95af-fae7774336bf",
-      target: 28, days: 4, hh: 23, mm: 10, feeling: 5,
-      favorite: "Reckoner",
-      note: "Reckoner in the kitchen, volume low enough to feel like a secret.",
-      tracks: [
-        ["15 Step", 237], ["Bodysnatchers", 242], ["Nude", 255],
-        ["Weird Fishes / Arpeggi", 318], ["All I Need", 228], ["Reckoner", 290],
-        ["House of Cards", 328], ["Jigsaw Falling Into Place", 249], ["Videotape", 279],
-      ],
-    },
-    {
-      id: "dummy", title: "Dummy", artist: "Portishead", year: 1994,
-      mbid: "48140466-cff6-3222-bd55-63c27e43190d",
-      target: 25, days: 6, hh: 2, mm: 11, feeling: 4,
-      favorite: "Roads",
-      note: "Roads at midnight. The vinyl crackle reads as weather.",
-      tracks: [
-        ["Mysterons", 302], ["Sour Times", 246], ["Strangers", 236],
-        ["Wandering Star", 291], ["Roads", 304], ["Glory Box", 307],
-      ],
-    },
-    {
-      id: "homo", title: "Homogenic", artist: "Björk", year: 1997,
-      mbid: "810272e0-aef1-3d85-b2d3-e512e87fc38c",
-      target: 22, days: 19, hh: 1, mm: 16, feeling: 4,
-      favorite: "Jóga",
-      note: "I played it when I needed the room to feel like a body.",
-      tracks: [
-        ["Hunter", 255], ["Jóga", 301], ["Unravel", 201], ["Bachelorette", 312],
-        ["All Neon Like", 355], ["Alarm Call", 264], ["All Is Full of Love", 245],
-      ],
-    },
-    {
-      id: "kida", title: "Kid A", artist: "Radiohead", year: 2000,
-      mbid: "e75c0549-ad55-39e3-8025-c72c5d4a3c5d",
-      target: 19, days: 23, hh: 3, mm: 40, feeling: 4,
-      favorite: "Idioteque",
-      note: "It cooled on the shelf. The peaks are still in there, under the frost.",
-      tracks: [
-        ["Everything in Its Right Place", 251], ["Kid A", 284],
-        ["The National Anthem", 351], ["How to Disappear Completely", 356],
-        ["Optimistic", 315], ["Idioteque", 309], ["Morning Bell", 275],
-        ["Motion Picture Soundtrack", 420],
-      ],
-    },
-    {
-      id: "mother", title: "Mothership Connection", artist: "Parliament", year: 1975,
-      mbid: "cb69bfc6-a15c-34cd-b1af-76b6481bf09a",
-      target: 17, days: 28, hh: 22, mm: 12, feeling: 4,
-      favorite: "Give Up the Funk (Tear the Roof off the Sucker)",
-      note: "Warmth with a grin. The bass is a radiator.",
-      tracks: [
-        ["P. Funk (Wants to Get Funked Up)", 456], ["Mothership Connection", 369],
-        ["Unfunky UFO", 275], ["Give Up the Funk (Tear the Roof off the Sucker)", 343],
-        ["Night of the Thumpasorus Peoples", 332],
-      ],
-    },
-    {
-      id: "remain", title: "Remain in Light", artist: "Talking Heads", year: 1980,
-      mbid: "f6b1b900-6108-32f0-abbd-2855af9151eb",
-      target: 15, days: 34, hh: 0, mm: 30, feeling: 4,
-      favorite: "Once in a Lifetime",
-      note: "The band becomes a machine and I become the heat.",
-      tracks: [
-        ["Born Under Punches", 346], ["Crosseyed and Painless", 286],
-        ["The Great Curve", 384], ["Once in a Lifetime", 259],
-        ["Houses in Motion", 274], ["Listening Wind", 294], ["The Overload", 366],
-      ],
-    },
-    {
-      id: "wish", title: "Wish You Were Here", artist: "Pink Floyd", year: 1975,
-      mbid: "1a272023-10d3-38ee-bab3-317b55fcc21d",
-      target: 14, days: 36, hh: 21, mm: 10, feeling: 5,
-      favorite: "Wish You Were Here",
-      note: "The long fade. I return when I want the hour to stretch.",
-      tracks: [
-        ["Shine On You Crazy Diamond (1–5)", 810], ["Welcome to the Machine", 448],
-        ["Have a Cigar", 308], ["Wish You Were Here", 334],
-        ["Shine On You Crazy Diamond (6–9)", 744],
-      ],
-    },
-    {
-      id: "am", title: "AM", artist: "Arctic Monkeys", year: 2013,
-      mbid: "a348ba2f-f8b3-4686-b928-e63d8d94d543",
-      target: 12, days: 40, hh: 2, mm: 20, feeling: 3,
-      favorite: "Do I Wanna Know?",
-      note: "A late drive that cooled into the back half of autumn.",
-      tracks: [
-        ["Do I Wanna Know?", 272], ["R U Mine?", 201], ["Arabella", 207],
-        ["Why'd You Only Call Me When You're High?", 161], ["Knee Socks", 258],
-        ["I Wanna Be Yours", 184],
-      ],
-    },
-    {
-      id: "saw", title: "Selected Ambient Works 85–92", artist: "Aphex Twin", year: 1992,
-      mbid: "6842c81d-ea77-3dfd-abf7-4323add3f4d4",
-      target: 11, days: 44, hh: 4, mm: 44, feeling: 4,
-      favorite: "Xtal",
-      note: "Almost not there. A temperature you notice only when it leaves.",
-      tracks: [
-        ["Xtal", 291], ["Tha", 544], ["Pulsewidth", 228], ["Ageispolis", 323],
-        ["Heliosphan", 292], ["Delphium", 336],
-      ],
-    },
-    {
-      id: "hounds", title: "Hounds of Love", artist: "Kate Bush", year: 1985,
-      mbid: "017f2a37-a78f-3578-9611-fa40408e5d90",
-      target: 9, days: 50, hh: 3, mm: 5, feeling: 5,
-      favorite: "Running Up That Hill",
-      note: "A winter record I let go cold. Running Up That Hill still knows the way back.",
-      tracks: [
-        ["Running Up That Hill", 298], ["Hounds of Love", 182], ["The Big Sky", 282],
-        ["Cloudbusting", 309], ["And Dream of Sheep", 150], ["Waking the Witch", 258],
-        ["Hello Earth", 373], ["The Morning Fog", 154],
-      ],
-    },
+    book("voodoo", "Voodoo", "D'Angelo", 2000, "9605c075-c64c-366b-ad7f-ec98523fc162", "#6b2a22", 5, 0, 1, 40, "Untitled (How Does It Feel)", "Untitled.", [
+      ["Playa Playa", 279], ["Devil's Pie", 326], ["The Line", 262], ["Send It On", 340], ["One Mo' Gin", 478], ["Untitled (How Does It Feel)", 430], ["Africa", 373],
+    ]),
+    book("blonde", "Blonde", "Frank Ocean", 2016, "0da340a0-6ad7-4fc2-a272-6f94393a7831", "#c4a574", 4.5, 2, 3, 12, "Nights", "Nights.", [
+      ["Nikes", 314], ["Ivy", 249], ["Pink + White", 185], ["Solo", 257], ["Self Control", 249], ["Nights", 307], ["White Ferrari", 248], ["Godspeed", 177], ["Futura Free", 564],
+    ]),
+    book("chroma", "CHROMAKOPIA", "Tyler, The Creator", 2024, "ae229bdd-2179-440c-bc78-acf0952914d4", "#1f4d34", 4, 5, 0, 48, "Noid", "Noid.", [
+      ["St. Chroma", 197], ["Rah Tah Tah", 162], ["Noid", 204], ["Darling, I", 228], ["Hey Jane", 248], ["Sticky", 249], ["Take Your Mask Off", 253], ["Tomorrow", 228],
+    ]),
+    book("untrue", "Untrue", "Burial", 2007, "fddedc4f-7a2e-3d7d-9ec5-1705c416f3f4", "#7ec8cf", 5, 1, 4, 5, "Archangel", "After four.", [
+      ["Archangel", 201], ["Near Dark", 234], ["Ghost Hardware", 276], ["Endorphin", 178], ["Etched Headplate", 336], ["Untrue", 246], ["Shell of Light", 274], ["Dog Shelter", 179],
+    ]),
+    book("tpab", "To Pimp a Butterfly", "Kendrick Lamar", 2015, "d9103c72-3807-4378-9ce7-b6f3e8fdd547", "#d4a017", 5, 13, 23, 5, "Alright", "Alright.", [
+      ["Wesley's Theory", 287], ["King Kunta", 234], ["These Walls", 301], ["Alright", 219], ["Hood Politics", 292], ["The Blacker the Berry", 328], ["i", 313], ["Mortal Man", 726],
+    ]),
+    book("rainbows", "In Rainbows", "Radiohead", 2007, "6e335887-60ba-38f0-95af-fae7774336bf", "#e24b3b", 4.5, 4, 23, 10, "Reckoner", "Reckoner.", [
+      ["15 Step", 237], ["Bodysnatchers", 242], ["Nude", 255], ["Weird Fishes / Arpeggi", 318], ["All I Need", 228], ["Reckoner", 290], ["House of Cards", 328], ["Jigsaw Falling Into Place", 249], ["Videotape", 279],
+    ]),
+    book("dummy", "Dummy", "Portishead", 1994, "48140466-cff6-3222-bd55-63c27e43190d", "#c9b48a", 4, 6, 2, 11, "Roads", "Roads.", [
+      ["Mysterons", 302], ["Sour Times", 246], ["Strangers", 236], ["Wandering Star", 291], ["Roads", 304], ["Glory Box", 307],
+    ]),
+    book("homo", "Homogenic", "Björk", 1997, "810272e0-aef1-3d85-b2d3-e512e87fc38c", "#2f6b4f", 4, 19, 1, 16, "Jóga", "Jóga.", [
+      ["Hunter", 255], ["Jóga", 301], ["Unravel", 201], ["Bachelorette", 312], ["All Neon Like", 355], ["Alarm Call", 264], ["All Is Full of Love", 245],
+    ]),
+    book("kida", "Kid A", "Radiohead", 2000, "e75c0549-ad55-39e3-8025-c72c5d4a3c5d", "#d8d4c8", 4, 23, 3, 40, "Idioteque", "Idioteque.", [
+      ["Everything in Its Right Place", 251], ["Kid A", 284], ["The National Anthem", 351], ["How to Disappear Completely", 356], ["Optimistic", 315], ["Idioteque", 309], ["Morning Bell", 275], ["Motion Picture Soundtrack", 420],
+    ]),
+    book("mother", "Mothership Connection", "Parliament", 1975, "cb69bfc6-a15c-34cd-b1af-76b6481bf09a", "#e23b2f", 4, 28, 22, 12, "Give Up the Funk (Tear the Roof off the Sucker)", "Give Up the Funk.", [
+      ["P. Funk (Wants to Get Funked Up)", 456], ["Mothership Connection", 369], ["Unfunky UFO", 275], ["Give Up the Funk (Tear the Roof off the Sucker)", 343], ["Night of the Thumpasorus Peoples", 332],
+    ]),
+    book("remain", "Remain in Light", "Talking Heads", 1980, "f6b1b900-6108-32f0-abbd-2855af9151eb", "#f2c14e", 4, 34, 0, 30, "Once in a Lifetime", "Once in a Lifetime.", [
+      ["Born Under Punches", 346], ["Crosseyed and Painless", 286], ["The Great Curve", 384], ["Once in a Lifetime", 259], ["Houses in Motion", 274], ["Listening Wind", 294], ["The Overload", 366],
+    ]),
+    book("wish", "Wish You Were Here", "Pink Floyd", 1975, "1a272023-10d3-38ee-bab3-317b55fcc21d", "#d7c7a2", 4.5, 36, 21, 10, "Wish You Were Here", "Long sides.", [
+      ["Shine On You Crazy Diamond (1–5)", 810], ["Welcome to the Machine", 448], ["Have a Cigar", 308], ["Wish You Were Here", 334], ["Shine On You Crazy Diamond (6–9)", 744],
+    ]),
+    book("am", "AM", "Arctic Monkeys", 2013, "a348ba2f-f8b3-4686-b928-e63d8d94d543", "#1a1a1a", 3.5, 40, 2, 20, "Do I Wanna Know?", "Night drive.", [
+      ["Do I Wanna Know?", 272], ["R U Mine?", 201], ["Arabella", 207], ["Why'd You Only Call Me When You're High?", 161], ["Knee Socks", 258], ["I Wanna Be Yours", 184],
+    ]),
+    book("saw", "Selected Ambient Works 85–92", "Aphex Twin", 1992, "6842c81d-ea77-3dfd-abf7-4323add3f4d4", "#e8e4dc", 4, 44, 4, 44, "Xtal", "Xtal.", [
+      ["Xtal", 291], ["Tha", 544], ["Pulsewidth", 228], ["Ageispolis", 323], ["Heliosphan", 292], ["Delphium", 336],
+    ]),
+    book("hounds", "Hounds of Love", "Kate Bush", 1985, "017f2a37-a78f-3578-9611-fa40408e5d90", "#c45a6a", 5, 50, 3, 5, "Running Up That Hill", "Running Up That Hill.", [
+      ["Running Up That Hill", 298], ["Hounds of Love", 182], ["The Big Sky", 282], ["Cloudbusting", 309], ["And Dream of Sheep", 150], ["Waking the Witch", 258], ["Hello Earth", 373], ["The Morning Fog", 154],
+    ]),
   ];
 
   /** @type {Map<string, Album>} */
   const byId = new Map();
-  for (const book of books) {
-    const placed = place(book.target, book.days, book.hh, book.mm);
-    const last = formatLocal(placed.when);
-    byId.set(book.id, {
-      id: book.id,
-      title: book.title,
-      artist: book.artist,
-      year: book.year,
-      cover: coverURL(book.mbid),
-      tracks: book.tracks.map(([title, dur]) => ({ title, dur })),
-      favorite: book.favorite,
-      note: book.note,
-      feeling: book.feeling,
-      heat: placed.heat,
-      lastPlayed: last,
-      listens: [last],
+  for (const item of books) {
+    const last = stamp(item.days, item.hh, item.mm);
+    byId.set(item.id, {
+      id: item.id,
+      title: item.title,
+      artist: item.artist,
+      year: item.year,
+      cover: coverURL(item.mbid),
+      glow: item.glow,
+      tracks: item.tracks.map(([title, dur]) => ({ title, dur })),
+      favorite: item.favorite,
+      note: item.note,
+      rating: item.rating,
+      listens: [formatLocal(last)],
       seed: true,
     });
   }
@@ -309,18 +130,42 @@ export function createSeed() {
     const album = byId.get(id);
     if (!album) continue;
     const when = new Date(2026, month - 1, day, hh, mm, 0, 0);
-    if (when.getTime() >= new Date(album.lastPlayed).getTime()) continue;
-    album.listens.push(formatLocal(when));
+    const iso = formatLocal(when);
+    if (album.listens.includes(iso)) continue;
+    album.listens.push(iso);
   }
 
-  for (const album of byId.values()) {
-    album.listens = [...new Set(album.listens)].sort();
-  }
-
+  for (const album of byId.values()) album.listens.sort();
   return [...byId.values()];
 }
 
-function memoryStorage() {
+/**
+ * @param {string} id
+ * @param {string} title
+ * @param {string} artist
+ * @param {number} year
+ * @param {string} mbid
+ * @param {string} glow
+ * @param {number} rating
+ * @param {number} days
+ * @param {number} hh
+ * @param {number} mm
+ * @param {string} favorite
+ * @param {string} note
+ * @param {Array<[string, number]>} tracks
+ */
+function book(id, title, artist, year, mbid, glow, rating, days, hh, mm, favorite, note, tracks) {
+  return { id, title, artist, year, mbid, glow, rating, days, hh, mm, favorite, note, tracks };
+}
+
+/** @param {number} days @param {number} hh @param {number} mm */
+function stamp(days, hh, mm) {
+  const date = new Date(2026, 11, 1, hh, mm, 0, 0);
+  date.setDate(date.getDate() - days);
+  return date;
+}
+
+function memory() {
   /** @type {Map<string, string>} */
   const map = new Map();
   return {
@@ -333,20 +178,16 @@ function memoryStorage() {
 
 function storage() {
   try {
-    if (typeof localStorage === "undefined") return memoryStorage();
+    if (typeof localStorage === "undefined") return memory();
     return localStorage;
   } catch {
-    return memoryStorage();
+    return memory();
   }
 }
 
-/**
- * @typedef {{ version: number, art: 'thermal' | 'original', trail: boolean, albums: Album[] }} Diary
- */
-
 /** @returns {Diary} */
 export function loadState() {
-  const blank = () => ({ version: 1, art: /** @type {'thermal'} */ ("thermal"), trail: true, albums: createSeed() });
+  const blank = () => ({ version: 1, albums: createSeed() });
   try {
     const raw = storage().getItem(KEY);
     if (!raw) {
@@ -360,8 +201,6 @@ export function loadState() {
       saveState(fresh);
       return fresh;
     }
-    if (data.art !== "original") data.art = "thermal";
-    data.trail = data.trail !== false;
     return data;
   } catch {
     return blank();
@@ -370,16 +209,18 @@ export function loadState() {
 
 /** @param {Diary} state */
 export function saveState(state) {
-  try {
-    storage().setItem(KEY, JSON.stringify(state));
-  } catch {
-    /* a full diary is still usable for the session */
-  }
+  try { storage().setItem(KEY, JSON.stringify(state)); } catch { /* session still works */ }
 }
 
 /** @param {Diary} state @param {string} id */
 export function albumById(state, id) {
-  return state.albums.find((a) => a.id === id) || null;
+  return state.albums.find((album) => album.id === id) || null;
+}
+
+/** @param {Album} album */
+export function lastListen(album) {
+  if (!album.listens.length) return "";
+  return album.listens.slice().sort().at(-1) || "";
 }
 
 /**
@@ -390,20 +231,18 @@ export function albumById(state, id) {
 export function logPlay(state, id, when = new Date()) {
   const album = albumById(state, id);
   if (!album) return null;
-  const from = temperature(album, when.getTime());
-  const bump = 3.2 + (60 - from) * 0.16;
-  album.heat = Math.min(60, from + bump);
-  album.lastPlayed = formatLocal(when);
-  album.listens.push(album.lastPlayed);
+  const iso = formatLocal(when);
+  if (!album.listens.includes(iso)) album.listens.push(iso);
+  album.listens.sort();
   saveState(state);
-  return { from, to: album.heat };
+  return album;
 }
 
 /** @param {Diary} state @param {string} id @param {string} note */
 export function setNote(state, id, note) {
   const album = albumById(state, id);
   if (!album) return;
-  album.note = String(note).slice(0, 600);
+  album.note = String(note).slice(0, 400);
   saveState(state);
 }
 
@@ -411,57 +250,68 @@ export function setNote(state, id, note) {
 export function setFavorite(state, id, track) {
   const album = albumById(state, id);
   if (!album) return;
-  if (!album.tracks.some((t) => t.title === track)) return;
+  if (!album.tracks.some((item) => item.title === track)) return;
   album.favorite = track;
   saveState(state);
 }
 
-/** @param {Diary} state @param {string} id @param {number} n */
-export function setFeeling(state, id, n) {
+/** @param {Diary} state @param {string} id @param {number} rating */
+export function setRating(state, id, rating) {
   const album = albumById(state, id);
   if (!album) return;
-  album.feeling = Math.max(1, Math.min(5, n | 0));
+  album.rating = Math.max(0.5, Math.min(5, Math.round(rating * 2) / 2));
   saveState(state);
 }
 
 /** @param {Diary} state @param {string} id */
 export function removeAlbum(state, id) {
-  state.albums = state.albums.filter((a) => a.id !== id);
+  state.albums = state.albums.filter((album) => album.id !== id);
   saveState(state);
-}
-
-/** @returns {Diary} */
-export function resetState() {
-  const fresh = { version: 1, art: /** @type {'thermal'} */ ("thermal"), trail: true, albums: createSeed() };
-  saveState(fresh);
-  return fresh;
 }
 
 /**
  * @param {Diary} state
- * @param {{ title: string, artist: string, year?: string, cover?: string, note?: string, favorite?: string, hour?: string, feeling?: string }} draft
+ * @param {{ title: string, artist: string, year?: string, cover?: string, note?: string, favorite?: string, rating?: string, when?: string, albumId?: string }} draft
  */
-export function addAlbum(state, draft) {
-  const when = new Date();
-  const hour = Math.max(0, Math.min(23, Number(draft.hour) || 0));
-  when.setHours(hour, when.getMinutes(), 0, 0);
-  const feeling = Math.max(1, Math.min(5, Number(draft.feeling) || 4));
+export function saveListen(state, draft) {
+  const when = draft.when ? new Date(`${draft.when}T${new Date().getHours()}:${String(new Date().getMinutes()).padStart(2, "0")}:00`) : new Date();
+  if (Number.isNaN(when.getTime())) return null;
+  const rating = Math.max(0.5, Math.min(5, Math.round((Number(draft.rating) || 4) * 2) / 2));
+  const existing = draft.albumId
+    ? albumById(state, draft.albumId)
+    : state.albums.find((album) => album.title.toLowerCase() === draft.title.trim().toLowerCase() && album.artist.toLowerCase() === draft.artist.trim().toLowerCase());
+  if (existing) {
+    if (draft.note != null) existing.note = String(draft.note).slice(0, 400);
+    existing.rating = rating;
+    const favorite = (draft.favorite || existing.favorite || "").trim();
+    if (favorite && existing.tracks.some((track) => track.title === favorite)) existing.favorite = favorite;
+    else if (favorite && !existing.tracks.some((track) => track.title === favorite)) {
+      existing.tracks.push({ title: favorite.slice(0, 80), dur: 180 });
+      existing.favorite = favorite.slice(0, 80);
+    }
+    const iso = formatLocal(when);
+    if (!existing.listens.includes(iso)) existing.listens.push(iso);
+    existing.listens.sort();
+    saveState(state);
+    return existing;
+  }
+  const title = draft.title.trim();
+  const artist = draft.artist.trim();
+  if (!title || !artist) return null;
   const favorite = (draft.favorite || "Side A").trim().slice(0, 80) || "Side A";
-  const stamp = formatLocal(when);
   /** @type {Album} */
   const album = {
     id: `log-${Date.now().toString(36)}`,
-    title: draft.title.trim(),
-    artist: draft.artist.trim(),
+    title,
+    artist,
     year: Number(draft.year) || when.getFullYear(),
     cover: (draft.cover || "").trim(),
+    glow: "#c8c2b8",
     tracks: [{ title: favorite, dur: 216 }],
     favorite,
-    note: (draft.note || "").trim().slice(0, 600),
-    feeling,
-    heat: Math.min(60, 24 + feeling * 3.4),
-    lastPlayed: stamp,
-    listens: [stamp],
+    note: (draft.note || "").trim().slice(0, 400),
+    rating,
+    listens: [formatLocal(when)],
     seed: false,
   };
   state.albums.push(album);
@@ -469,14 +319,31 @@ export function addAlbum(state, draft) {
   return album;
 }
 
-/**
- * Confirms February is the hot month of the seeded year. Used by the build check.
- * @param {Album[]} albums
- */
-export function seedKeepsFebruary(albums) {
-  const hot = hottestMonth(monthBuckets(albums, 2026));
-  return hot.name === "February";
+/** @param {Album[]} albums @param {string} query */
+export function filterAlbums(albums, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return albums.slice();
+  return albums.filter((album) => {
+    const tracks = album.tracks.map((track) => track.title).join(" ");
+    return `${album.title} ${album.artist} ${album.note} ${album.favorite} ${tracks}`.toLowerCase().includes(q);
+  });
 }
 
-/** Avoid an unused import warning if a bundler strips esc — kept for callers. */
-export { esc };
+/** @param {Album[]} albums */
+export function byArtist(albums) {
+  return albums.slice().sort((a, b) => a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title));
+}
+
+/**
+ * @param {Album[]} albums
+ * @returns {Array<{ album: Album, at: string }>}
+ */
+export function diaryEntries(albums) {
+  /** @type {Array<{ album: Album, at: string }>} */
+  const rows = [];
+  for (const album of albums) {
+    for (const at of album.listens) rows.push({ album, at });
+  }
+  rows.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  return rows;
+}
